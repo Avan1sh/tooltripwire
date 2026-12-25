@@ -7,7 +7,7 @@ Each server gets its own proxy process, started by the client. One thread relays
 | Step | Module | Question |
 | --- | --- | --- |
 | 1 | `messages.py` | Is this one clear JSON-RPC message, and which request does it answer? |
-| 2 | `pins.py` | Did a person approve exactly this tool definition? |
+| 2 | `guard.py` | Did a person approve exactly this tool definition? |
 | 3 | `policy.py` | Do the arguments follow the rules? |
 | 4 | `flows.py` | Would this send private data out? |
 | 5 | `scan.py` | Does the result contain secrets or instructions? |
@@ -52,6 +52,10 @@ Data flows can only be tracked if the proxies share what they know. A background
 be started, found, secured and restarted. SQLite in WAL mode gives several processes safe access to
 one file, and the audit log needs it anyway.
 
+Approvals are kept there too. They were JSON files at first, which can be read by hand. But Windows
+refuses to replace a file while another process has it open, so approving a tool could fail while a
+proxy was running.
+
 ### Fingerprints and labels together
 
 Private results are cut into 20-character pieces, one starting at every 12th character. Outgoing calls
@@ -83,7 +87,7 @@ calls block in either design.
 
 ### Fail closed
 
-An unreadable policy, damaged pin file or failed log write stops the proxy. Misspelled policy keys are
+An unreadable policy, damaged database or failed log write stops the proxy. Misspelled policy keys are
 errors, because a rule that is silently ignored is worse than none. Blocked requests get JSON-RPC error
 `-32010`. The more obvious `-32001` already means a timeout in the MCP SDKs, and clients may retry it.
 

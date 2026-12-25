@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 
 from tooltripwire.guard import Guard
-from tooltripwire.pins import Pins
 from tooltripwire.policy import Policy, load
 from tooltripwire.store import Store
 
@@ -14,8 +13,8 @@ class Harness:
 
     def __init__(self, home: Path, policy: Policy | None = None, server: str = "srv") -> None:
         self.store = Store(home / "state.db")
-        self.pins = Pins(home / "pins", server)
-        self.guard = Guard(server, policy or Policy(), self.pins, self.store)
+        self.server = server
+        self.guard = Guard(server, policy or Policy(), self.store)
         self._id = 0
 
     def client(self, method, **params):
@@ -39,7 +38,8 @@ class Harness:
         return self.client("tools/call", name=name, arguments=arguments)
 
     def approve(self, *tools):
-        self.pins.approve({f"tool:{t['name']}": t for t in tools})
+        for definition in tools:
+            self.store.approve(self.server, f"tool:{definition['name']}", definition)
 
 
 def encode(message) -> bytes:

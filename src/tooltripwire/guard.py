@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from tooltripwire.flows import Flows
 from tooltripwire.messages import Message, Sender, Tracker, parse
-from tooltripwire.pins import INSTRUCTIONS, Pins, digest
+from tooltripwire.pins import INSTRUCTIONS, digest
 from tooltripwire.policy import Policy
 from tooltripwire.scan import check_definition, find_injection, redact, redact_json, strings
 from tooltripwire.store import Store
@@ -34,13 +34,12 @@ class Guard:
     """The inspection pipeline for one server.
 
     A lock covers each decision because the two directions run on separate
-    threads and share the pins and the list of waiting requests.
+    threads and share the shown tools and the list of waiting requests.
     """
 
-    def __init__(self, server: str, policy: Policy, pins: Pins, store: Store) -> None:
+    def __init__(self, server: str, policy: Policy, store: Store) -> None:
         self._server = server
         self._policy = policy
-        self._pins = pins
         self._store = store
         self._flows = Flows(server, policy.flows, store)
         self._tracker = Tracker()
@@ -48,7 +47,7 @@ class Guard:
         # The latest definition the server showed, by item. None marks a name it
         # used twice in one list, which can never be matched to one approval.
         self._shown: dict[str, str | None] = {}
-        self._trusting = policy.first_use == "trust" and not pins.exists
+        self._trusting = policy.first_use == "trust" and not store.has_approvals(server)
 
     def inspect(self, sender: Sender, line: bytes) -> Decision:
         with self._lock:
@@ -108,7 +107,7 @@ class Guard:
         if arguments is not None and not isinstance(arguments, dict):
             return "the tool arguments are not an object"
         item = f"tool:{tool}"
-        approved = self._pins.digest_of(item)
+        approved = self._store.approved_digest(self._server, item)
         if approved is None:
             return f"the tool {tool} has not been approved by the user"
         if self._shown.get(item, approved) != approved:
@@ -177,7 +176,7 @@ class Guard:
         """The reason to withhold something the server shows the model, if any."""
         shown = digest(definition)
         self._shown[item] = shown
-        approved = self._pins.digest_of(item)
+        approved = self._store.approved_digest(self._server, item)
         if approved == shown:
             self._store.remove_pending(self._server, item)
             return None
@@ -188,7 +187,7 @@ class Guard:
         elif findings := check_definition(definition):
             reason = f"{item} contains {', '.join(findings)}"
         else:
-            self._pins.approve({item: definition})
+            self._store.approve(self._server, item, definition)
             return None
         self._store.add_pending(self._server, item, definition)
         return reason

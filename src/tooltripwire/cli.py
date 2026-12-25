@@ -13,7 +13,6 @@ from datetime import datetime
 from pathlib import Path
 
 from tooltripwire.guard import Guard
-from tooltripwire.pins import PinError, Pins
 from tooltripwire.policy import Policy, PolicyError, load
 from tooltripwire.proxy import EXIT_PROXY_FAILURE, Proxy
 from tooltripwire.scan import check_definition, pretty, visible
@@ -40,7 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = commands.get(args[0]) if args else None
     try:
         return command(args[1:]) if command else run_proxy(args)
-    except (OSError, sqlite3.Error, PinError, PolicyError) as error:
+    except (OSError, sqlite3.Error, PolicyError) as error:
         print(f"tooltripwire: {error}", file=sys.stderr)
         return EXIT_PROXY_FAILURE
 
@@ -58,10 +57,6 @@ def _parser(name: str, description: str, usage: str | None = None) -> argparse.A
 
 def _store(home: Path) -> Store:
     return Store(home / "state.db")
-
-
-def _pins(home: Path, server: str) -> Pins:
-    return Pins(home / "pins", server)
 
 
 # Running a server
@@ -86,7 +81,7 @@ def run_proxy(args: list[str]) -> int:
     policy = load(options.policy) if options.policy else Policy()
     store = _store(options.home)
     try:
-        guard = Guard(name, policy, _pins(options.home, name), store)
+        guard = Guard(name, policy, store)
         bodies = not options.metadata_only
         return Proxy(name, command, guard, store, bodies=bodies).run()
     except FileNotFoundError as error:
@@ -117,14 +112,13 @@ def review(args: list[str]) -> int:
             return 0
         approved = 0
         for number, entry in enumerate(waiting, 1):
-            pins = _pins(options.home, entry.server)
             print(f"\n[{number}/{len(waiting)}] {entry.server}: {visible(entry.item)}")
-            print(describe(entry, pins.get(entry.item)))
+            print(describe(entry, store.approved_definition(entry.server, entry.item)))
             answer = _ask("Approve? [y]es, [n]o, [q]uit: ")
             if answer == "q":
                 break
             if answer == "y":
-                pins.approve({entry.item: entry.definition})
+                store.approve(entry.server, entry.item, entry.definition)
                 store.remove_pending(entry.server, entry.item)
                 approved += 1
     finally:

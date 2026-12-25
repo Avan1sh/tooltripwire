@@ -1,4 +1,4 @@
-"""Shared local state in SQLite: the audit log, pending approvals and data flows.
+"""Shared local state in SQLite: the audit log, approvals and data flows.
 
 Each proxy is its own process, started by the client. SQLite in WAL mode lets
 them share state without a background service that would need starting, finding
@@ -17,10 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from tooltripwire.messages import Message, Sender
+from tooltripwire.pins import digest
 
 TIMEOUT = 10  # seconds to wait for another process
 DAY = 24 * 60 * 60  # the longest window a policy may set
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2 added the approved table
 SCHEMA = f"""
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS sessions (
@@ -43,6 +44,14 @@ CREATE TABLE IF NOT EXISTS messages (
     reasons TEXT NOT NULL,
     size INTEGER NOT NULL,
     body BLOB
+);
+CREATE TABLE IF NOT EXISTS approved (
+    server TEXT NOT NULL,
+    item TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    definition TEXT NOT NULL,
+    at REAL NOT NULL,
+    PRIMARY KEY (server, item)
 );
 CREATE TABLE IF NOT EXISTS pending (
     server TEXT NOT NULL,
@@ -88,11 +97,11 @@ class Store:
         )
         self._db.row_factory = sqlite3.Row
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, SCHEMA_VERSION):
-            raise sqlite3.DatabaseError(f"{path} was made by another version of tooltripwire")
+        if version > SCHEMA_VERSION:
+            raise sqlite3.DatabaseError(f"{path} was made by a newer version of tooltripwire")
         self._use_wal()
         self._db.execute("PRAGMA synchronous=NORMAL")
-        if version == 0:
+        if version < SCHEMA_VERSION:
             self._db.executescript(SCHEMA)
         self.salt: bytes = self._db.execute("SELECT value FROM salt").fetchone()[0]
 
@@ -170,6 +179,29 @@ class Store:
             (limit,),
         )
         return rows[::-1]
+
+    # Approved definitions. They are kept whole, so a change can be shown as a diff.
+
+    def approve(self, server: str, item: str, definition: Any) -> None:
+        self._run(
+            "INSERT OR REPLACE INTO approved VALUES (?, ?, ?, ?, ?)",
+            (server, item, digest(definition), json.dumps(definition), time.time()),
+        )
+
+    def approved_digest(self, server: str, item: str) -> str | None:
+        rows = self._run(
+            "SELECT digest FROM approved WHERE server = ? AND item = ?", (server, item)
+        )
+        return rows[0]["digest"] if rows else None
+
+    def approved_definition(self, server: str, item: str) -> Any | None:
+        rows = self._run(
+            "SELECT definition FROM approved WHERE server = ? AND item = ?", (server, item)
+        )
+        return json.loads(rows[0]["definition"]) if rows else None
+
+    def has_approvals(self, server: str) -> bool:
+        return bool(self._run("SELECT 1 FROM approved WHERE server = ? LIMIT 1", (server,)))
 
     # Definitions waiting for approval
 

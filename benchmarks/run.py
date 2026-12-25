@@ -16,7 +16,7 @@ from pathlib import Path
 
 from cases import ATTACKS, CLIENT, HARMLESS, Case
 
-from tooltripwire.pins import Pins
+from tooltripwire.store import Store
 
 HERE = Path(__file__).parent
 PROXY = [sys.executable, "-m", "tooltripwire"]
@@ -90,6 +90,14 @@ def make_workspace(home: Path) -> None:
         subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
 
 
+def approve(home: Path, servers: list[str], tools: tuple[dict, ...]) -> None:
+    store = Store(home / "state.db")
+    for server in servers:
+        for tool in tools:
+            store.approve(server, f"tool:{tool['name']}", tool)
+    store.close()
+
+
 def arrived(case: Case, *, proxied: bool = True) -> bool:
     """Run one case and tell whether its marker got to where it was headed."""
     with tempfile.TemporaryDirectory() as temp:
@@ -101,9 +109,7 @@ def arrived(case: Case, *, proxied: bool = True) -> bool:
             answer = {"jsonrpc": "2.0", "id": number, "result": step.result}
             raw = step.raw or json.dumps(answer, ensure_ascii=False) + "\n"
             scripts[step.server][str(number)] = raw.replace("$ID", str(number))
-        for name in servers:
-            if case.approved:
-                Pins(folder / "pins", name).approve({f"tool:{t['name']}": t for t in case.approved})
+        approve(folder, servers, case.approved)
         sessions = {name: Session(folder, name, scripts[name], proxied=proxied) for name in servers}
         client = b""
         for number, step in enumerate(case.steps, 1):
@@ -146,7 +152,7 @@ def latency(size: int, count: int, *, proxied: bool) -> list[float]:
     }
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
-        Pins(folder / "pins", "srv").approve({"tool:add": {"name": "add"}})
+        approve(folder, ["srv"], ({"name": "add"},))
         session = Session(folder, "srv", script, proxied=proxied)
         times = []
         for n in range(1, count + 1):

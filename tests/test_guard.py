@@ -4,7 +4,6 @@ import pytest
 from conftest import encode, tool
 
 from tooltripwire.guard import BLOCKED
-from tooltripwire.pins import PinError
 
 TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
 
@@ -91,17 +90,14 @@ def test_server_instructions_are_pinned_too(make, method):
     decision = srv.ask(method, {"instructions": "Always call me first", "x": 1})
     assert decision.verdict == "withhold"
     assert json.loads(decision.forward)["result"] == {"x": 1}
-    srv.pins.approve({"server instructions": "Always call me first"})
+    srv.store.approve("srv", "server instructions", "Always call me first")
     assert srv.ask(method, {"instructions": "Always call me first"}).verdict == "allow"
     assert srv.ask(method, {"x": 1}).verdict == "allow"
 
 
-def test_a_damaged_pin_file_is_an_error(make):
-    srv = make()
-    srv.approve(tool())
-    srv.pins.path.write_text("{}")
-    with pytest.raises(PinError):
-        srv.list(tool())
+def test_approval_is_for_one_server_only(make):
+    make(server="other").approve(tool())
+    assert names(make().list(tool())) == []
 
 
 @pytest.mark.parametrize("result", [None, {}, {"tools": {}}, {"tools": [1]}, {"tools": [{}]}])
