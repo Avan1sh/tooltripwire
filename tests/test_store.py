@@ -31,25 +31,26 @@ def test_approving_while_proxies_read(tmp_path):
     path = tmp_path / "state.db"
     writer = Store(path)
     writer.approve("srv", "tool:first", 1)
+    together = threading.Barrier(4)
     done = threading.Event()
 
     def read(_):
         store = Store(path)
-        count = 0
+        together.wait()
         while not done.is_set():
             assert store.approved_definition("srv", "tool:first") == 1
-            count += 1
         store.close()
-        return count
 
     with ThreadPoolExecutor(3) as pool:
         readers = [pool.submit(read, n) for n in range(3)]
+        together.wait()
         try:
             for number in range(200):
                 writer.approve("srv", f"tool:{number}", {"n": number})
         finally:
             done.set()
-        assert all(reader.result() for reader in readers)
+        for reader in readers:
+            reader.result()
     assert writer.approved_definition("srv", "tool:199") == {"n": 199}
 
 
