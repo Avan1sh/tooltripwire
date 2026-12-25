@@ -1,8 +1,19 @@
+import os
 from pathlib import Path
 
 import pytest
 
-from tooltripwire.policy import PolicyError, load
+from tooltripwire.policy import PolicyError, load, windows_path
+
+WINDOWS = os.name == "nt"
+ROOT = "C:" if WINDOWS else ""  # An absolute path needs a drive on Windows.
+
+
+def link(path, target):
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("this Windows account may not create links")
 
 
 @pytest.fixture
@@ -20,8 +31,6 @@ def workspace(tmp_path):
     folder = tmp_path / "workspace"
     folder.mkdir()
     (tmp_path / "workspace-secret").mkdir()
-    (tmp_path / "outside.txt").write_text("private")
-    (folder / "link").symlink_to(tmp_path / "outside.txt")
     return folder
 
 
@@ -41,7 +50,6 @@ def test_paths_that_escape_the_folder_are_blocked(policy, workspace):
     for path in (
         "/etc/passwd",
         f"{workspace}/../outside.txt",
-        f"{workspace}/link",
         f"{workspace}-secret/x",
         "a.txt",
         "~/x",
@@ -50,6 +58,12 @@ def test_paths_that_escape_the_folder_are_blocked(policy, workspace):
         "",
     ):
         assert rules.check("read", {"path": path}), path
+
+
+def test_links_out_of_the_folder_are_blocked(policy, workspace):
+    (workspace.parent / "outside.txt").write_text("private")
+    link(workspace / "link", workspace.parent / "outside.txt")
+    assert within(policy, workspace).check("read", {"path": f"{workspace}/link"})
 
 
 def test_missing_and_non_text_arguments_are_blocked(policy, workspace):
@@ -121,30 +135,30 @@ def test_every_matching_rule_must_pass(policy):
 @pytest.mark.parametrize(
     "value",
     [
-        "/home/ann/.ssh/id_rsa",
-        "/home/ann/.SSH/config",
-        "/home/ann/project/../.ssh/id_rsa",
-        "file:///home/ann/.ssh/id_rsa",
-        "file:///home/ann/%2Essh/id_rsa",
+        f"{ROOT}/home/ann/.ssh/id_rsa",
+        f"{ROOT}/home/ann/.SSH/config",
+        f"{ROOT}/home/ann/project/../.ssh/id_rsa",
+        f"file://{ROOT and '/'}{ROOT}/home/ann/.ssh/id_rsa",
+        f"file://{ROOT and '/'}{ROOT}/home/ann/%2Essh/id_rsa",
         "/srv/app/.env",
         "/srv/app/.env.local",
         "config/.env",
     ],
 )
 def test_denied_paths_in_any_argument(policy, value):
-    rules = policy("calls: {deny_paths: [/home/ann/.ssh, .env*]}")
+    rules = policy(f"calls: {{deny_paths: ['{ROOT}/home/ann/.ssh', .env*]}}")
     assert "deny list" in rules.check("any", {"whatever": {"nested": [value]}})
 
 
 def test_denied_paths_leave_other_text_alone(policy):
-    rules = policy("calls: {deny_paths: [/home/ann/.ssh, .env*]}")
-    for value in ("/srv/app/main.py", "copy .env to the server", "/home/ann/.sshx", "x" * 9999):
+    rules = policy(f"calls: {{deny_paths: ['{ROOT}/home/ann/.ssh', .env*]}}")
+    for value in ("/srv/main.py", "copy .env there", f"{ROOT}/home/ann/.sshx", "x" * 9999):
         assert rules.check("any", {"text": value}) is None
 
 
 def test_denied_paths_through_a_symlink(policy, tmp_path):
     (tmp_path / "vault").mkdir()
-    (tmp_path / "innocent").symlink_to(tmp_path / "vault")
+    link(tmp_path / "innocent", tmp_path / "vault")
     rules = policy(f"calls: {{deny_paths: ['{(tmp_path / 'vault').as_posix()}']}}")
     assert rules.check("any", {"p": str(tmp_path / "innocent" / "key")})
 
@@ -185,3 +199,53 @@ def test_the_example_policy_is_valid():
     policy = load(Path(__file__).parent.parent / "examples" / "policy.yaml")
     assert policy.check("delete_repo", {})
     assert policy.check("query", {"sql": "SELECT 1"}) is None
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        r"C:\Users\ann\.env",
+        "C:/Users/ann/.env",
+        "/C:/Users/ann/.env",
+        "/C|/Users/ann/.env",
+        r"C:\Users\ann\.env::$DATA",
+        r"C:\Users\ann::$INDEX_ALLOCATION\.env",
+        r"\\?\C:\Users\ann\.env",
+        r"\\.\C:\Users\ann\.env",
+        "//?/C:/Users/ann/.env",
+        r"\\?\UNC\localhost\C$\Users\ann\.env",
+        r"\\127.0.0.1\C$\Users\ann\.env",
+    ],
+)
+def test_windows_spellings_of_one_path(spelling):
+    assert windows_path(spelling) == r"C:\Users\ann\.env"
+
+
+def test_windows_device_paths_are_refused():
+    with pytest.raises(PolicyError, match="cannot be checked"):
+        windows_path(r"\\?\GLOBALROOT\Device\HarddiskVolume3\x")
+    assert windows_path(r"\\server\share\x") == r"\\server\share\x"
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows paths")
+def test_windows_paths_against_a_policy(policy, tmp_path):
+    (tmp_path / "vault").mkdir()
+    (tmp_path / ".env").write_text("x")
+    rules = policy(f"calls: {{deny_paths: ['{tmp_path}\\vault', .env]}}")
+    for path in (
+        f"{tmp_path}\\vault\\key",
+        f"{tmp_path}\\VAULT\\key",
+        f"{tmp_path}\\vault.\\key",
+        f"\\\\?\\{tmp_path}\\vault\\key",
+        f"{tmp_path}\\.env::$DATA",
+        f"{tmp_path}\\.env.",
+        f"{tmp_path}\\.env ",
+        r"\\?\GLOBALROOT\Device\x",
+    ):
+        assert rules.check("any", {"p": path}), path
+    assert rules.check("any", {"p": f"{tmp_path}\\vaults\\key"}) is None
+
+    inside = within(policy, tmp_path / "vault")
+    assert inside.check("read", {"path": f"{tmp_path}\\Vault\\a.txt"}) is None
+    for path in (f"{tmp_path}\\vault\\..\\x", "\\x", "C:x", r"\\server\share\x"):
+        assert inside.check("read", {"path": path}), path

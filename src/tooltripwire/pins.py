@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,16 @@ def digest(definition: Any) -> str:
     """
     text = json.dumps(definition, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _retry(action: Callable[[], Any]) -> Any:
+    """Windows refuses access to a file while another process is replacing or reading it."""
+    for _ in range(100):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(0.01)
+    return action()
 
 
 class Pins:
@@ -57,7 +69,7 @@ class Pins:
     def _refresh(self) -> None:
         """Reload if the file changed, so approvals apply to a running proxy."""
         try:
-            stat = self.path.stat()
+            stat = _retry(self.path.stat)
         except FileNotFoundError:
             self._stamp, self._approved, self._digests = None, {}, {}
             return
@@ -65,7 +77,7 @@ class Pins:
         if stamp == self._stamp:
             return
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(_retry(self.path.read_bytes))
             approved = data["approved"]
             if data["version"] != 1 or not isinstance(approved, dict):
                 raise ValueError("unknown format")
@@ -83,7 +95,7 @@ class Pins:
         try:
             with os.fdopen(handle, "w", encoding="utf-8") as file:
                 file.write(text + "\n")
-            os.replace(temporary, self.path)
+            _retry(lambda: os.replace(temporary, self.path))
         except BaseException:
             os.unlink(temporary)
             raise

@@ -85,8 +85,8 @@ class Proxy:
 
     def run(self) -> int:
         """Relay until either side closes, and return the exit code to use."""
-        signal.signal(signal.SIGTERM, lambda *_: self._process.terminate())
-        signal.signal(signal.SIGINT, lambda *_: self._process.terminate())
+        signal.signal(signal.SIGTERM, lambda *_: self._stop_server())
+        signal.signal(signal.SIGINT, lambda *_: self._stop_server())
         downstream = threading.Thread(
             target=self._relay, args=("server", self._stdout.fileno()), daemon=True
         )
@@ -102,11 +102,23 @@ class Proxy:
             return EXIT_PROXY_FAILURE
         return code if code >= 0 else 128 - code
 
+    def _stop_server(self) -> None:
+        if os.name != "nt":
+            self._process.terminate()
+            return
+        # npx and other wrappers are scripts here. Stopping only the wrapper
+        # would leave the real server running.
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(self._process.pid)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
+
     def _client_to_server(self) -> None:
         self._relay("client", 0)
         # The client is gone. Closing stdin asks a stdio server to exit.
         self._stdin.close()
-        for stop in (self._process.terminate, self._process.kill):
+        for stop in (self._stop_server, self._process.kill):
             try:
                 self._process.wait(GRACE_SECONDS)
                 return
@@ -127,12 +139,12 @@ class Proxy:
                         self._pipes[receiver].write(decision.forward)
                 except OSError:
                     if sender == "server":
-                        self._process.terminate()  # The client stopped reading.
+                        self._stop_server()  # The client stopped reading.
                     return
         except Exception as error:
             # Fail closed: without working checks or records, nothing may pass.
             self._failure = error
-            self._process.terminate()
+            self._stop_server()
 
     def _record(self, sender: Sender, decision: Decision, size: int) -> None:
         body = decision.log if self._bodies else None

@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-WORKSPACE = "/tmp/tooltripwire-workspace"
+WORKSPACE = "~/workspace"  # The runner uses a temporary home folder.
 CLIENT = "client"
 
 

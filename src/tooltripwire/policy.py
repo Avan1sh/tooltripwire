@@ -13,6 +13,8 @@ import yaml
 
 from tooltripwire.scan import strings
 
+WINDOWS = os.name == "nt"
+
 
 class PolicyError(Exception):
     """The policy file is not usable. The proxy must not start."""
@@ -82,7 +84,11 @@ class Policy:
         if not self.deny_paths:
             return None
         for text in strings(value, keys=False):
-            for path in _as_paths(text):
+            try:
+                paths = _as_paths(text)
+            except PolicyError as error:
+                return str(error)
+            for path in paths:
                 if any(_path_matches(path, pattern) for pattern in self.deny_paths):
                     return f"the path {text!r} is on the deny list"
         return None
@@ -126,6 +132,8 @@ def _select(value: Any, keys: list[str]) -> Iterator[Any]:
 
 
 def _is_within(value: str, folders: tuple[Path, ...]) -> bool:
+    if "\0" in value:
+        return False
     try:
         path = Path(value).expanduser()
         # A relative path depends on the server's own idea of its base folder.
@@ -158,11 +166,31 @@ def _as_paths(text: str) -> list[Path]:
         return []
     if text.lower().startswith("file:"):
         text = unquote(re.sub(r"^file:(//[^/]*)?", "", text, flags=re.IGNORECASE))
+    if WINDOWS:
+        text = windows_path(text)
     try:
         path = Path(text).expanduser()
         return [Path(os.path.abspath(path)), path.resolve()]
     except (OSError, RuntimeError, ValueError):
         return []
+
+
+def windows_path(text: str) -> str:
+    """Give a Windows path its ordinary name.
+
+    Windows opens one file under many names. `C:\\x\\.env`, `C:\\x\\.env::$DATA`,
+    `\\\\?\\C:\\x\\.env` and `\\\\localhost\\c$\\x\\.env` can all be the same one.
+    """
+    text = text.replace("/", "\\")
+    text = re.sub(r"^\\+(?=[A-Za-z][:|])", "", text)  # What is left of file:///C:/x
+    text = re.sub(r"^([A-Za-z])\|", r"\1:", text)
+    text = re.sub(r"^\\\\[?.]\\UNC\\", r"\\\\", text, flags=re.IGNORECASE)
+    text = re.sub(r"^\\\\[?.]\\(?=[A-Za-z]:)", "", text)
+    text = re.sub(r"^\\\\[^\\]+\\([A-Za-z])\$(?=\\|$)", r"\1:", text)
+    if re.match(r"\\\\[?.]\\", text):
+        raise PolicyError(f"the device path {text!r} cannot be checked")
+    drive = text[:2] if re.match(r"[A-Za-z]:", text) else ""
+    return drive + re.sub(r":[^\\]*", "", text[len(drive) :])  # Alternate data streams.
 
 
 def _path_matches(path: Path, pattern: str) -> bool:
@@ -326,6 +354,8 @@ def _flow_patterns(flows: dict[str, Any], key: str) -> tuple[str, ...]:
 
 
 def _resolve_pattern(pattern: str) -> str:
+    if WINDOWS:
+        pattern = pattern.replace("\\", "/")
     if "/" not in pattern:
         return pattern
     path = Path(pattern).expanduser()

@@ -1,6 +1,7 @@
 """The proxy as a real process, with tiny scripts in place of an MCP server."""
 
 import json
+import os
 import signal
 import sqlite3
 import subprocess
@@ -153,3 +154,27 @@ def test_approvals_cannot_be_piped_in(home, name):
     )
     assert result.returncode == 70
     assert b"run by a person" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="command scripts are a Windows feature")
+def test_a_server_behind_a_command_script(home, tmp_path):
+    """npx is npx.cmd on Windows, which starts the real server as its own child."""
+    (tmp_path / "wrapper.cmd").write_text(f'@"{sys.executable}" %*\n')
+    server = tmp_path / "server.py"
+    server.write_text(
+        'import os, time\nprint(\'{"method":"%d"}\' % os.getpid(), flush=True)\ntime.sleep(60)'
+    )
+    path = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
+    result = subprocess.run(
+        [
+            *(sys.executable, "-m", "tooltripwire", "--home", str(home)),
+            *("--", "wrapper", str(server)),
+        ],
+        input=b"",
+        capture_output=True,
+        timeout=40,
+        env={**os.environ, "PATH": path},
+    )
+    pid = json.loads(result.stdout)["method"]
+    running = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True).stdout
+    assert pid.encode() not in running

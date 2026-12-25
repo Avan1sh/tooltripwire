@@ -3,6 +3,7 @@
 import argparse
 import difflib
 import hashlib
+import io
 import json
 import re
 import sqlite3
@@ -27,6 +28,9 @@ USAGE = """tooltripwire [options] -- <server command>
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # Tool names can hold characters that a Windows code page cannot print.
+        sys.stdout.reconfigure(errors="backslashreplace")
     commands: dict[str, Callable[[list[str]], int]] = {
         "review": review,
         "log": show_log,

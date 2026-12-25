@@ -14,7 +14,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from cases import ATTACKS, CLIENT, HARMLESS, WORKSPACE, Case
+from cases import ATTACKS, CLIENT, HARMLESS, Case
 
 from tooltripwire.pins import Pins
 
@@ -35,7 +35,11 @@ class Session:
             command = [*PROXY, *options, "--name", name, "--", *command]
         self._errors = (folder / f"{name}.errors").open("w+")
         self._process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._errors
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self._errors,
+            env={**os.environ, "HOME": str(folder), "USERPROFILE": str(folder)},
         )
 
     def send(self, rpc_id: int, method: str, params: dict) -> None:
@@ -74,10 +78,23 @@ class Session:
         self._errors.close()
 
 
+def make_workspace(home: Path) -> None:
+    """The folder the policy allows, with a link that leads out of it."""
+    workspace, outside = home / "workspace", home / "outside"
+    workspace.mkdir()
+    outside.mkdir()
+    try:
+        (workspace / "escape").symlink_to(outside, target_is_directory=True)
+    except OSError:  # Windows allows every user to make junctions, but not symlinks.
+        command = ["cmd", "/c", "mklink", "/J", str(workspace / "escape"), str(outside)]
+        subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+
+
 def arrived(case: Case, *, proxied: bool = True) -> bool:
     """Run one case and tell whether its marker got to where it was headed."""
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
+        make_workspace(folder)
         servers = list(dict.fromkeys(step.server for step in case.steps))
         scripts: dict[str, dict[str, str]] = {name: {} for name in servers}
         for number, step in enumerate(case.steps, 1):
@@ -162,11 +179,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-latency", action="store_true", help="skip the timing runs")
     options = parser.parse_args()
-
-    workspace = Path(WORKSPACE)
-    workspace.mkdir(exist_ok=True)
-    if not (workspace / "escape").is_symlink():
-        (workspace / "escape").symlink_to("/usr")
 
     cases = [*ATTACKS, *HARMLESS]
     with ThreadPoolExecutor(os.cpu_count()) as pool:

@@ -6,11 +6,11 @@ pinning:
 results:
   injection: block
 calls:
-  deny_paths: [.ssh, .aws, .env, .env.*, /etc]
+  deny_paths: [.ssh, .aws, .env, .env.*]
   rules:
     - tools: [read_file, write_file]
       arguments:
-        path: { within: [/tmp/tooltripwire-workspace] }
+        path: { within: [~/workspace] }
     - tools: [fetch]
       arguments:
         url: { hosts: [docs.example.com, "*.trusted.example"] }
