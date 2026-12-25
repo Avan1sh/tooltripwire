@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from tooltripwire.policy import PolicyError, load
@@ -177,3 +179,9 @@ def test_version_is_required(tmp_path):
         load(tmp_path / "p.yaml")
     with pytest.raises(PolicyError, match="cannot read"):
         load(tmp_path / "missing.yaml")
+
+
+def test_the_example_policy_is_valid():
+    policy = load(Path(__file__).parent.parent / "examples" / "policy.yaml")
+    assert policy.check("delete_repo", {})
+    assert policy.check("query", {"sql": "SELECT 1"}) is None

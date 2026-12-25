@@ -1,0 +1,38 @@
+# Use the same file for every server, so that `flows` can connect them.
+# Unknown or misspelled keys are errors. Check with: tooltripwire check policy.yaml
+version: 1
+
+pinning:
+  first_use: review      # review: a person approves every new tool (default)
+                         # trust: approve a server's first tool list if it looks clean
+
+results:
+  secrets: redact        # redact (default), block or allow
+  injection: flag        # flag: only log it (default), or block
+
+calls:
+  default: allow         # deny: only tools named by a rule may be called
+  deny_paths:            # blocked in every argument of every tool
+    - ~/.ssh
+    - ~/.aws
+    - .env               # a name without a slash matches in any folder
+    - .env.*
+  rules:                 # every rule that names a tool has to pass
+    - tools: [read_*, write_file, edit_file]
+      arguments:
+        path: { within: [~/projects] }
+    - tools: [fetch]
+      arguments:
+        url: { hosts: [docs.python.org, "*.github.com"] }
+    - tools: [query]
+      arguments:
+        sql: { matches: "(?i)select .*", forbids: ";" }
+    - tools: [delete_*]
+      action: deny
+
+flows:                   # written as server:tool, where server is the --name you gave
+  private: ["files:read_*", "files:resource:*"]
+  untrusted: ["web:fetch"]
+  sinks: ["mail:send", "web:fetch"]
+  window_minutes: 60     # how long a read is remembered
+  action: block          # or flag
