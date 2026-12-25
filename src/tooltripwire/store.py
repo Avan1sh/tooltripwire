@@ -18,6 +18,7 @@ from typing import Any
 
 from tooltripwire.messages import Message, Sender
 
+TIMEOUT = 10  # seconds to wait for another process
 DAY = 24 * 60 * 60  # the longest window a policy may set
 SCHEMA_VERSION = 1
 SCHEMA = f"""
@@ -82,16 +83,35 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Message bodies are private, so only the owner may read the file.
         os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
-        self._db = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
+        self._db = sqlite3.connect(
+            path, timeout=TIMEOUT, isolation_level=None, check_same_thread=False
+        )
         self._db.row_factory = sqlite3.Row
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
         if version not in (0, SCHEMA_VERSION):
             raise sqlite3.DatabaseError(f"{path} was made by another version of tooltripwire")
-        self._db.execute("PRAGMA journal_mode=WAL")
+        self._use_wal()
         self._db.execute("PRAGMA synchronous=NORMAL")
         if version == 0:
             self._db.executescript(SCHEMA)
         self.salt: bytes = self._db.execute("SELECT value FROM salt").fetchone()[0]
+
+    def _use_wal(self) -> None:
+        """Switch the file to WAL mode, which lasts once any process has done it.
+
+        SQLite does not wait for other processes here, whatever the timeout. When
+        a client starts several servers for the first time, all but one can fail.
+        """
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            try:
+                self._db.execute("PRAGMA journal_mode=WAL")
+                return
+            except sqlite3.OperationalError as error:
+                busy = error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+                if not busy or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.01)
 
     def close(self) -> None:
         with self._lock:
