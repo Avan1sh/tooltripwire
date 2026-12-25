@@ -87,6 +87,12 @@ An unreadable policy, damaged pin file or failed log write stops the proxy. Miss
 errors, because a rule that is silently ignored is worse than none. Blocked requests get JSON-RPC error
 `-32010`. The more obvious `-32001` already means a timeout in the MCP SDKs, and clients may retry it.
 
+### Compare paths by what they open
+
+Windows opens one file under many names, such as `.env::$DATA`, `\\?\C:\x\.env` or
+`\\localhost\c$\x\.env`. Paths are reduced to their ordinary name, and links are followed, before they
+are compared with the policy. Device paths that cannot be reduced are refused.
+
 ## Protocol versions
 
 The 2026-07-28 version of MCP removed the `initialize` handshake and sessions. The proxy handles both

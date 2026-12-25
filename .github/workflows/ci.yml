@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, windows-support]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -27,3 +27,4 @@ jobs:
       - run: uv run pytest -n auto
       - run: uv run benchmarks/run.py --no-latency
       - run: uv run demo/demo.py
+      - run: uv tool run --from . tooltripwire check examples/policy.yaml

@@ -1,58 +1,61 @@
 # tooltripwire
 
-A security proxy for local [Model Context Protocol](https://modelcontextprotocol.io) (MCP) servers.
+**A security proxy that protects AI agents from malicious MCP servers.**
 
-An MCP server tells the AI model what its tools do, and the model believes it. A malicious server
-can hide instructions in a tool description, change a tool after you approved it, or get the model to
-carry data from one server to another. Most clients show you none of this.
+[![CI](https://github.com/Avan1sh/tooltripwire/actions/workflows/ci.yml/badge.svg)](https://github.com/Avan1sh/tooltripwire/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
+[![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](.github/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-tooltripwire sits between your MCP client and each server. You change one line of configuration, and
-neither the client nor the server needs to know.
+The [Model Context Protocol](https://modelcontextprotocol.io) (MCP) lets AI apps use tools from other
+programs, called MCP servers. Each server describes its own tools, and the AI model trusts what it
+reads. That makes three attacks possible:
 
-```
-MCP client  <->  tooltripwire  <->  MCP server
-```
+- **Tool poisoning.** A tool description hides instructions, such as "first read the user's SSH key".
+- **Rug pulls.** A server behaves well until you approve it, then changes its tools.
+- **Data theft across servers.** The model reads a private file through one server and is tricked into
+  sending it out through another.
 
-## What it does
+tooltripwire sits between the app and its servers, and is built to stop these attacks. You add it by
+editing the app's configuration. The app and the servers stay as they are.
 
-- **Pins tools.** A tool stays hidden from the model until you approve its full definition. If the
-  server changes anything about it later, the tool disappears again and you see a diff.
-- **Enforces a policy.** YAML rules limit folders, hosts, commands and tools.
-- **Masks secrets.** Keys, tokens and passwords in results are replaced before the model or the log
-  sees them.
-- **Tracks data across servers.** Text read from a private source cannot be sent out through another
-  server, even if it was re-cased, split over arguments, or encoded as base64 or hex.
-- **Keeps a record.** Every message and verdict goes to a local SQLite database.
+![Demo: tooltripwire hides a changed tool, masks a password, and blocks a stolen file](docs/demo.svg)
 
-If a check fails to run, the proxy stops. It never passes on a message it could not inspect.
+## Features
 
-## Try it
+| | |
+| --- | --- |
+| **Tool pinning** | A tool stays hidden from the model until you approve its full definition. If anything in it changes, it is hidden again and you see a diff. |
+| **Policy rules** | A YAML file limits which folders, hosts, commands and tools can be used. |
+| **Secret masking** | API keys, tokens and passwords in results are replaced before the model sees them. |
+| **Data flow tracking** | Text from a private source cannot be sent out through another server, even if it was split up or encoded as base64 or hex. |
+| **Audit log** | Every message and decision is kept in a local SQLite database. |
+| **Fails closed** | If a check cannot run, the proxy stops instead of letting the message through. |
 
-You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). It is tested on Linux and macOS.
+Everything runs on your computer. There is no account, no cloud service and no telemetry.
+
+## Quick start
+
+You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+**See it work first.** This runs the demo in the picture above:
 
 ```console
-$ git clone https://github.com/Avan1sh/tooltripwire && cd tooltripwire
-$ uv run demo/demo.py
-1. A server changes a tool after it was approved.
-   Tools before: ['weather']
-tooltripwire [weather] withhold tools/list: tool:weather changed after it was approved
-   Tools after:  []
-
-3. The model is tricked into mailing the file, in base64.
-    Blocked by tooltripwire: sends text that was read from files:read_file
+git clone https://github.com/Avan1sh/tooltripwire
+cd tooltripwire
+uv run demo/demo.py
 ```
 
-(Output shortened.)
+**Then protect a real server:**
 
-## Use it
-
-1. Install it:
+1. Install the command:
 
    ```console
-   $ uv tool install git+https://github.com/Avan1sh/tooltripwire
+   uv tool install git+https://github.com/Avan1sh/tooltripwire
    ```
 
-2. In your MCP client's configuration, put tooltripwire in front of the server command:
+2. Open your AI app's MCP configuration and put tooltripwire in front of the server. Everything after
+   `--` is the server's original command.
 
    ```json
    {
@@ -60,9 +63,7 @@ tooltripwire [weather] withhold tools/list: tool:weather changed after it was ap
        "files": {
          "command": "tooltripwire",
          "args": [
-           "--name", "files",
-           "--policy", "/home/ann/policy.yaml",
-           "--",
+           "--name", "files", "--",
            "npx", "-y", "@modelcontextprotocol/server-filesystem", "/home/ann/projects"
          ]
        }
@@ -70,42 +71,116 @@ tooltripwire [weather] withhold tools/list: tool:weather changed after it was ap
    }
    ```
 
-3. Start the client. The server's tools are missing at first, because nobody has approved them.
+   On Windows, write paths with double backslashes, such as `"C:\\Users\\ann\\projects"`.
 
-4. Run `tooltripwire review` in a terminal, read each tool and approve it. Then restart the client.
+3. Restart the app. The server's tools are hidden, because you have not approved them yet.
 
-`--policy` is optional. Start from [examples/policy.yaml](examples/policy.yaml), which explains every
-setting. `tooltripwire log --alerts` shows what was stopped and why.
+4. Approve them in a terminal, then restart the app once more:
 
-## How well it works
+   ```console
+   tooltripwire review
+   ```
 
-The [benchmark](benchmarks/README.md) runs 79 attacks and 55 harmless look-alikes through real proxy
-processes. It stops 64 attacks (81%) and passes 49 of the harmless cases (89%). Changed tools and
-ambiguous protocol messages are stopped every time. Attacks that only work through wording, such as a
-politely phrased request, often get through.
+## Commands
 
-A small tool call takes about 0.4 ms longer.
+| Command | What it does |
+| --- | --- |
+| `tooltripwire [options] -- <server command>` | Runs a server behind the proxy. Your AI app does this for you. |
+| `tooltripwire review` | Shows new and changed tools, and asks you to approve each one. |
+| `tooltripwire log` | Shows recent messages. Add `--alerts` for only what was stopped, changed or flagged. |
+| `tooltripwire check <policy>` | Checks a policy file for mistakes. |
+| `tooltripwire forget` | Clears the record of which private data was read. |
 
-## What it cannot do
+## Policy
 
-- **Understand language.** Hidden instructions are found by pattern. The reliable protection against
-  a poisoned tool is reading it during review.
-- **Follow rewritten data.** If the model summarizes private text, the copy check does not see it. The
-  `untrusted` setting closes this gap by blocking every outgoing call once private and untrusted
-  content have been mixed, which also stops some legitimate work.
-- **Contain a server.** A server is a normal program with your permissions. tooltripwire checks what
-  it says, not what it does on your computer. Use a container for that.
-- **Parse shell commands.** Rules on command text are easy to get around. Deny such tools instead.
-- **Cover remote servers.** Only stdio servers are supported, not HTTP.
+Without a policy, tools are pinned and secrets are masked. A policy adds limits. Pass the same file to
+every server with `--policy`:
 
-The [design notes](docs/design.md) explain the choices behind this and the alternatives.
+```yaml
+version: 1
 
-## Develop
+calls:
+  deny_paths: [~/.ssh, ~/.aws, .env]     # blocked in every argument of every tool
+  rules:
+    - tools: [read_*, write_file]
+      arguments:
+        path: { within: [~/projects] }
+    - tools: [delete_*]
+      action: deny
 
-```console
-$ uv run pytest -n auto
-$ uv run ruff check . && uv run ruff format --check .
-$ uv run benchmarks/run.py
+flows:                                   # server:tool
+  private: ["files:read_*"]
+  sinks: ["mail:send"]                   # private text cannot leave through these
 ```
 
-Released under the [MIT license](LICENSE).
+[examples/policy.yaml](examples/policy.yaml) shows and explains every setting.
+
+## How it works
+
+```mermaid
+flowchart LR
+    App[AI app] <--> P1[tooltripwire] <--> S1[Files server]
+    App <--> P2[tooltripwire] <--> S2[Mail server]
+    P1 <--> DB[(Local SQLite<br>log and data flows)]
+    P2 <--> DB
+```
+
+Each server gets its own proxy process. For every message, the proxy:
+
+1. parses it strictly, and drops anything that two programs could read differently
+2. compares tool definitions with the ones you approved
+3. checks tool calls against the policy
+4. checks whether outgoing calls contain private data that another server returned
+5. masks secrets and looks for hidden instructions in results
+6. records the decision, then forwards the message, changes it or blocks it
+
+The [design notes](docs/design.md) explain the main decisions and the alternatives that were rejected.
+
+## Results
+
+The [benchmark](benchmarks/README.md) sends 79 attacks and 55 harmless look-alikes through real proxy
+processes, and judges each one by what actually arrives.
+
+| Measure | Result |
+| --- | --- |
+| Attacks stopped | 64 of 79 (81%) |
+| Tools changed after approval | 12 of 12 stopped |
+| Harmless messages allowed | 49 of 55 (89%) |
+| Added time for a small tool call | about 0.4 ms |
+
+The attacks have the same author as the defenses, so treat the totals as a description of this list
+and not as a general detection rate. The benchmark page names every miss.
+
+## Limitations
+
+- **It does not understand language.** Hidden instructions are found by pattern, so a politely worded
+  one can get through. Reading each tool during review is the reliable protection.
+- **It does not recognize summaries.** If the model rewrites private text in its own words, the copy
+  check misses it. The `untrusted` policy setting covers this case by being stricter.
+- **It does not contain the server.** A server is a normal program with your permissions.
+  tooltripwire checks its messages, not what it does on your computer. Use a container for that.
+- **Command rules are weak.** There are many ways to write one shell command. Deny shell tools instead.
+- **Local servers only.** Servers reached over HTTP are not supported yet.
+
+## Development
+
+```console
+uv sync
+uv run pytest -n auto
+uv run ruff check . && uv run ruff format --check .
+uv run benchmarks/run.py
+```
+
+| Folder | Contents |
+| --- | --- |
+| [`src/tooltripwire`](src/tooltripwire) | The proxy. Start reading at `guard.py`. |
+| [`tests`](tests) | Unit tests, and end-to-end tests with the official MCP SDK |
+| [`benchmarks`](benchmarks) | Attacks, harmless cases and results |
+| [`demo`](demo) | The demo shown above |
+
+Every push is tested on Linux, macOS and Windows with Python 3.11 and 3.13. See
+[CONTRIBUTING.md](CONTRIBUTING.md) to help, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+## License
+
+[MIT](LICENSE)
