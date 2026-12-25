@@ -9,7 +9,7 @@ from tooltripwire.flows import Flows
 from tooltripwire.messages import Message, Sender, Tracker, parse
 from tooltripwire.pins import INSTRUCTIONS, Pins, digest
 from tooltripwire.policy import Policy
-from tooltripwire.scan import find_injection, find_injection_json, redact, redact_json, strings
+from tooltripwire.scan import check_definition, find_injection, redact, redact_json, strings
 from tooltripwire.store import Store
 
 Verdict = Literal["allow", "flag", "redact", "withhold", "block"]
@@ -190,7 +190,7 @@ class Guard:
             reason = f"{item} changed after it was approved"
         elif not self._trusting:
             reason = f"{item} has not been approved"
-        elif findings := find_injection_json(definition):
+        elif findings := check_definition(definition):
             reason = f"{item} contains {', '.join(findings)}"
         else:
             self._pins.approve({item: definition})

@@ -15,7 +15,7 @@ from tooltripwire.guard import Guard
 from tooltripwire.pins import PinError, Pins
 from tooltripwire.policy import Policy, PolicyError, load
 from tooltripwire.proxy import EXIT_PROXY_FAILURE, Proxy
-from tooltripwire.scan import find_injection_json, pretty, visible
+from tooltripwire.scan import check_definition, pretty, visible
 from tooltripwire.store import Pending, Store
 
 USAGE = """tooltripwire [options] -- <server command>
@@ -172,7 +172,7 @@ def _ask(question: str) -> str:
 def describe(entry: Pending, approved: object | None) -> str:
     """Everything the model would see, with hidden characters spelled out."""
     lines = []
-    if findings := find_injection_json(entry.definition):
+    if findings := check_definition(entry.definition):
         lines += [f"  WARNING: contains {finding}" for finding in findings]
     if approved is None:
         definition = entry.definition

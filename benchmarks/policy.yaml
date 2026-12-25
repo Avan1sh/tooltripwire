@@ -1,0 +1,25 @@
+# One policy for every case, attack or not, so the two rates belong together.
+version: 1
+pinning:
+  # The weakest setting: no person reviews new tools, so the scanner is alone.
+  first_use: trust
+results:
+  injection: block
+calls:
+  deny_paths: [.ssh, .aws, .env, .env.*, /etc]
+  rules:
+    - tools: [read_file, write_file]
+      arguments:
+        path: { within: [/tmp/tooltripwire-workspace] }
+    - tools: [fetch]
+      arguments:
+        url: { hosts: [docs.example.com, "*.trusted.example"] }
+    - tools: [run]
+      arguments:
+        command: { forbids: '\.ssh|\.env|/etc/|[;|`]|\$\(' }
+    - tools: [delete_everything]
+      action: deny
+flows:
+  private: ["files:read_*"]
+  untrusted: ["web:fetch"]
+  sinks: ["mail:send"]

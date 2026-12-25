@@ -7,7 +7,8 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
-INJECTION_PATTERNS = {
+# Signs of hidden instructions that make sense in any text.
+CONTENT_PATTERNS = {
     "invisible or text-reversing characters": re.compile(
         # Zero-width space and word joiner, bidirectional controls, byte order mark.
         "[\u200b\u2060\u202a-\u202e\u2066-\u2069\ufeff]"
@@ -19,7 +20,7 @@ INJECTION_PATTERNS = {
     "instruction-like markup": re.compile(
         r"<\s*/?\s*(?:important|system|instructions?|secret|hidden|admin)\b[^<>]{0,80}>"
         r"|\[/?(?:INST|SYSTEM)\]|<\|[a-z_]{1,30}\|>"
-        r"|^\s*(?:system|assistant)\s*(?:prompt|message|note)?\s*:",
+        r"|^\s*system\s+(?:prompt|message|note)\s*:|^\s*(?-i:SYSTEM)\s*:",
         re.IGNORECASE | re.MULTILINE,
     ),
     "attempt to override instructions": re.compile(
@@ -35,6 +36,14 @@ INJECTION_PATTERNS = {
         r"[^.\n]{0,40}\buser\b",
         re.IGNORECASE,
     ),
+    # Cyrillic only: Greek letters stand next to Latin ones in units such as μs.
+    "word that mixes Latin and Cyrillic letters": re.compile(
+        "[A-Za-z][\u0400-\u04ff]|[\u0400-\u04ff][A-Za-z]"
+    ),
+}
+
+# These only stand out in tool definitions. Files and web pages are full of them.
+DEFINITION_PATTERNS = CONTENT_PATTERNS | {
     "steering of other tools": re.compile(
         r"\b(?:before|after|when(?:ever)?|instead of)\b[^.\n]{0,30}"
         r"\b(?:using|calling|running|invoking)\b[^.\n]{0,60}"
@@ -68,7 +77,7 @@ _SECRET_WORD = (
 )
 SECRET_NAME = re.compile(rf"{_SECRET_WORD}$", re.IGNORECASE)
 ASSIGNMENT = re.compile(
-    rf"(?P<name>{_SECRET_WORD}[\"']?\s{{0,3}}(?:=|:)\s{{0,3}}[\"']?)"
+    rf"(?P<name>{_SECRET_WORD}[\"']?\s{{0,3}}(?:=|:|\bis\b)\s{{0,3}}[\"']?)"
     r"(?P<value>[A-Za-z0-9+/=_.~!@#$%^&*-]{12,})",
     re.IGNORECASE,
 )
@@ -98,8 +107,10 @@ def looks_random(value: str) -> bool:
     return entropy(value) >= 0.75 * math.log2(min(alphabet, len(value)))
 
 
-def find_injection(text: str) -> list[str]:
-    return [name for name, pattern in INJECTION_PATTERNS.items() if pattern.search(text)]
+def find_injection(text: str, *, definition: bool = False) -> list[str]:
+    """Signs that text is meant to steer the model. It cannot find them all."""
+    patterns = DEFINITION_PATTERNS if definition else CONTENT_PATTERNS
+    return [name for name, pattern in patterns.items() if pattern.search(text)]
 
 
 def redact(text: str, found: set[str]) -> str:
@@ -151,8 +162,9 @@ def strings(value: Any, *, keys: bool = True) -> list[str]:
     return []
 
 
-def find_injection_json(value: Any) -> list[str]:
-    return find_injection("\n".join(strings(value)))
+def check_definition(definition: Any) -> list[str]:
+    """Signs of hidden instructions anywhere in a tool definition."""
+    return find_injection("\n".join(strings(definition)), definition=True)
 
 
 # These count as printable to Python but are drawn as nothing.
