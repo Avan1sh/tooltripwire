@@ -5,6 +5,7 @@ import threading
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from tooltripwire.flows import Flows
 from tooltripwire.messages import Message, Sender, Tracker, parse
 from tooltripwire.pins import INSTRUCTIONS, Pins, digest
 from tooltripwire.policy import Policy
@@ -41,6 +42,7 @@ class Guard:
         self._policy = policy
         self._pins = pins
         self._store = store
+        self._flows = Flows(server, policy.flows, store)
         self._tracker = Tracker()
         self._lock = threading.Lock()
         # The latest definition the server showed, by item. None marks a name it
@@ -79,18 +81,27 @@ class Guard:
         params = message.data.get("params", {})
         reason = None
         if message.method == "tools/call":
-            assert message.tool is not None
-            reason = self._check_call(message.tool, params.get("arguments"))
+            assert message.target is not None
+            reason = self._check_call(message.target, params.get("arguments"))
         elif "uri" in params:
             reason = self._policy.check_paths(params["uri"])
 
         decision = Decision(message, log=_masked(line, message.data))
+        if not reason and message.target:
+            decision.reasons = self._flows.check(message.target, params)
+            if decision.reasons and self._policy.flows.action == "block":
+                reason = "; ".join(decision.reasons)
+            elif decision.reasons:
+                decision.verdict = "flag"
         if reason:
             decision.verdict = "block"
             decision.reasons = [reason]
             if message.id_key:
                 decision.reply = _error(message.id_key, reason)
             return decision
+
+        if message.target:
+            self._flows.called(message.target)
         if message.kind == "request":
             self._tracker.sent("client", message)
         elif message.id_key and (asked := self._tracker.answered("client", message.id_key)):
@@ -104,9 +115,9 @@ class Guard:
         item = f"tool:{tool}"
         approved = self._pins.digest_of(item)
         if approved is None:
-            return f"the tool {tool} has not been approved, run `tooltripwire review`"
+            return f"the tool {tool} has not been approved by the user"
         if self._shown.get(item, approved) != approved:
-            return f"the tool {tool} changed after it was approved, run `tooltripwire review`"
+            return f"the tool {tool} changed after the user approved it"
         return self._policy.check(tool, arguments or {})
 
     # Server to client
@@ -206,6 +217,8 @@ class Guard:
             content = {k: v for k, v in content.items() if k not in opaque}
         found: set[str] = set()
         masked = redact_json(content, found)
+        if message.target:
+            self._flows.answered(message.target, masked)
         cleaned = line
         if found:
             cleaned = _encode(message.data | {part: masked | opaque if opaque else masked})
@@ -232,7 +245,7 @@ class Guard:
 
 
 def _matched(answer: Message, request: Message, latency_ms: float) -> Message:
-    return replace(answer, method=request.method, tool=request.tool, latency_ms=latency_ms)
+    return replace(answer, method=request.method, target=request.target, latency_ms=latency_ms)
 
 
 def _encode(data: dict[str, Any]) -> bytes:

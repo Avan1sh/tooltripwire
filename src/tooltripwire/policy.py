@@ -11,6 +11,8 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
+from tooltripwire.scan import strings
+
 
 class PolicyError(Exception):
     """The policy file is not usable. The proxy must not start."""
@@ -36,6 +38,17 @@ class Rule:
 
 
 @dataclass(frozen=True)
+class FlowRules:
+    """Which tools read private data, bring in untrusted text, or send data out."""
+
+    private: tuple[str, ...] = ()
+    untrusted: tuple[str, ...] = ()
+    sinks: tuple[str, ...] = ()
+    window_minutes: float = 60
+    action: str = "block"
+
+
+@dataclass(frozen=True)
 class Policy:
     first_use: str = "review"
     secrets: str = "redact"
@@ -43,6 +56,7 @@ class Policy:
     default: str = "allow"
     deny_paths: tuple[str, ...] = ()
     rules: tuple[Rule, ...] = ()
+    flows: FlowRules = FlowRules()
 
     def check(self, tool: str, arguments: dict[str, Any]) -> str | None:
         """The reason to block this call, or None to let it through.
@@ -67,7 +81,7 @@ class Policy:
         """Look for a denied path in any string, whatever its argument is called."""
         if not self.deny_paths:
             return None
-        for text in _leaves(value):
+        for text in strings(value, keys=False):
             for path in _as_paths(text):
                 if any(_path_matches(path, pattern) for pattern in self.deny_paths):
                     return f"the path {text!r} is on the deny list"
@@ -109,14 +123,6 @@ def _select(value: Any, keys: list[str]) -> Iterator[Any]:
         yield value
     elif isinstance(value, dict) and keys[0] in value:
         yield from _select(value[keys[0]], keys[1:])
-
-
-def _leaves(value: Any) -> Iterator[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, list | dict):
-        for item in value.values() if isinstance(value, dict) else value:
-            yield from _leaves(item)
 
 
 def _is_within(value: str, folders: tuple[Path, ...]) -> bool:
@@ -196,12 +202,20 @@ def load(path: Path) -> Policy:
 def _policy(data: Any) -> Policy:
     # Unknown keys are errors: a misspelled rule that is silently ignored would
     # leave the user believing in a protection that is not there.
-    top = _section(data, "policy", {"version", "pinning", "results", "calls"})
+    top = _section(data, "policy", {"version", "pinning", "results", "calls", "flows"})
     if top.get("version") != 1:
         raise PolicyError("version must be 1")
     pinning = _section(top.get("pinning"), "pinning", {"first_use"})
     results = _section(top.get("results"), "results", {"secrets", "injection"})
     calls = _section(top.get("calls"), "calls", {"default", "deny_paths", "rules"})
+    flows = _section(
+        top.get("flows"),
+        "flows",
+        {"private", "untrusted", "sinks", "window_minutes", "action"},
+    )
+    window = flows.get("window_minutes", 60)
+    if isinstance(window, bool) or not isinstance(window, int | float) or not 0 < window <= 1440:
+        raise PolicyError("flows.window_minutes must be between 0 and 1440")
     rules = calls.get("rules") or []
     if not isinstance(rules, list):
         raise PolicyError("calls.rules must be a list")
@@ -216,6 +230,13 @@ def _policy(data: Any) -> Policy:
             for p in _texts(calls.get("deny_paths", []), "calls.deny_paths")
         ),
         rules=tuple(_rule(rule, f"calls.rules[{n}]") for n, rule in enumerate(rules)),
+        flows=FlowRules(
+            private=_flow_patterns(flows, "private"),
+            untrusted=_flow_patterns(flows, "untrusted"),
+            sinks=_flow_patterns(flows, "sinks"),
+            window_minutes=float(window),
+            action=_choice(flows, "flows.action", "block", "flag"),
+        ),
     )
 
 
@@ -294,6 +315,14 @@ def _regex(checks: dict[str, Any], key: str, where: str) -> re.Pattern[str] | No
         return re.compile(checks[key], re.DOTALL)
     except (re.error, TypeError) as error:
         raise PolicyError(f"{where}.{key} is not a valid pattern: {error}") from error
+
+
+def _flow_patterns(flows: dict[str, Any], key: str) -> tuple[str, ...]:
+    patterns = _texts(flows.get(key, []), f"flows.{key}")
+    for pattern in patterns:
+        if ":" not in pattern:
+            raise PolicyError(f"flows.{key}: write {pattern!r} as server:tool")
+    return patterns
 
 
 def _resolve_pattern(pattern: str) -> str:

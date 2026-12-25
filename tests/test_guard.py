@@ -52,7 +52,7 @@ def test_any_change_to_an_approved_tool_blocks_it(make, changed):
     assert decision.verdict == "withhold"
     assert "changed after it was approved" in decision.reasons[0]
     assert names(decision) == ["other"]
-    assert "changed after" in srv.call("add").reasons[0]
+    assert "changed after the user approved it" in srv.call("add").reasons[0]
     assert srv.call("other").forward
 
 
@@ -167,7 +167,7 @@ def test_secrets_are_masked_for_the_client_and_in_the_log(make):
     srv.call("add")
     decision = srv.answer({"content": [{"type": "text", "text": f"key {TOKEN}"}]})
     assert decision.verdict == "redact"
-    assert (decision.message.tool, decision.message.latency_ms > 0) == ("add", True)
+    assert (decision.message.target, decision.message.latency_ms > 0) == ("add", True)
     assert TOKEN.encode() not in decision.forward + decision.log
     assert TOKEN.encode() not in srv.call("add", key=TOKEN).log
 

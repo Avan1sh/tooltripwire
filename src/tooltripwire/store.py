@@ -1,4 +1,4 @@
-"""Shared local state in SQLite: the audit log and pending approvals.
+"""Shared local state in SQLite: the audit log, pending approvals and data flows.
 
 Each proxy is its own process, started by the client. SQLite in WAL mode lets
 them share state without a background service that would need starting, finding
@@ -11,12 +11,14 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from tooltripwire.messages import Message, Sender
 
+DAY = 24 * 60 * 60  # the longest window a policy may set
 SCHEMA_VERSION = 1
 SCHEMA = f"""
 BEGIN IMMEDIATE;
@@ -34,7 +36,7 @@ CREATE TABLE IF NOT EXISTS messages (
     kind TEXT NOT NULL,
     rpc_id TEXT,
     method TEXT,
-    tool TEXT,
+    target TEXT,
     latency_ms REAL,
     verdict TEXT NOT NULL,
     reasons TEXT NOT NULL,
@@ -48,6 +50,20 @@ CREATE TABLE IF NOT EXISTS pending (
     seen_at REAL NOT NULL,
     PRIMARY KEY (server, item)
 );
+CREATE TABLE IF NOT EXISTS labels (
+    label TEXT NOT NULL,
+    source TEXT NOT NULL,
+    at REAL NOT NULL,
+    PRIMARY KEY (label, source)
+);
+CREATE TABLE IF NOT EXISTS fragments (
+    hash BLOB PRIMARY KEY,
+    source TEXT NOT NULL,
+    at REAL NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS fragments_at ON fragments(at);
+CREATE TABLE IF NOT EXISTS salt (value BLOB NOT NULL);
+INSERT INTO salt SELECT randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM salt);
 PRAGMA user_version = {SCHEMA_VERSION};
 COMMIT;
 """
@@ -75,6 +91,7 @@ class Store:
         self._db.execute("PRAGMA synchronous=NORMAL")
         if version == 0:
             self._db.executescript(SCHEMA)
+        self.salt: bytes = self._db.execute("SELECT value FROM salt").fetchone()[0]
 
     def close(self) -> None:
         with self._lock:
@@ -104,7 +121,7 @@ class Store:
         body: bytes | None,
     ) -> None:
         self._run(
-            "INSERT INTO messages (session_id, at, sender, kind, rpc_id, method, tool,"
+            "INSERT INTO messages (session_id, at, sender, kind, rpc_id, method, target,"
             " latency_ms, verdict, reasons, size, body)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
@@ -114,7 +131,7 @@ class Store:
                 message.kind,
                 message.id_key,
                 message.method,
-                message.tool,
+                message.target,
                 message.latency_ms,
                 verdict,
                 json.dumps(reasons),
@@ -148,3 +165,51 @@ class Store:
     def pending(self) -> list[Pending]:
         rows = self._run("SELECT * FROM pending ORDER BY server, item")
         return [Pending(r["server"], r["item"], json.loads(r["definition"])) for r in rows]
+
+    # Data flows
+
+    def add_label(self, label: str, source: str) -> None:
+        self._run("INSERT OR REPLACE INTO labels VALUES (?, ?, ?)", (label, source, time.time()))
+
+    def label_sources(self, label: str, seconds: float) -> list[str]:
+        """Where data with this label came from in the last `seconds`."""
+        rows = self._run(
+            "SELECT source FROM labels WHERE label = ? AND at > ? ORDER BY source",
+            (label, time.time() - seconds),
+        )
+        return [row["source"] for row in rows]
+
+    def add_fragments(self, hashes: Iterable[bytes], source: str) -> None:
+        now = time.time()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute("DELETE FROM fragments WHERE at < ?", (now - DAY,))
+                self._db.executemany(
+                    "INSERT OR REPLACE INTO fragments VALUES (?, ?, ?)",
+                    ((value, source, now) for value in hashes),
+                )
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def find_fragments(self, hashes: Iterable[bytes], seconds: float) -> list[str]:
+        """Where any of these fragments were read in the last `seconds`."""
+        values, since = list(hashes), time.time() - seconds
+        sources: set[str] = set()
+        for start in range(0, len(values), 500):
+            batch = values[start : start + 500]
+            marks = ",".join("?" * len(batch))
+            sources.update(
+                row["source"]
+                for row in self._run(
+                    f"SELECT DISTINCT source FROM fragments WHERE hash IN ({marks}) AND at > ?",
+                    (*batch, since),
+                )
+            )
+        return sorted(sources)
+
+    def forget_flows(self) -> None:
+        self._run("DELETE FROM labels")
+        self._run("DELETE FROM fragments")

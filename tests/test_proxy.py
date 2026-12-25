@@ -141,3 +141,15 @@ def test_many_proxies_can_start_together(home):
         for result in pool.map(start, range(16)):
             assert (result.returncode, result.stderr) == (0, b"")
     assert query(home, "SELECT count(*) FROM messages") == [(32,)]
+
+
+@pytest.mark.parametrize("name", ["review", "forget"])
+def test_approvals_cannot_be_piped_in(home, name):
+    result = subprocess.run(
+        [sys.executable, "-m", "tooltripwire", name, "--home", str(home)],
+        input=b"y\n" * 9,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 70
+    assert b"run by a person" in result.stderr

@@ -146,8 +146,10 @@ class Proxy:
             body,
         )
         if decision.verdict != "allow":
-            what = " ".join(filter(None, (decision.message.method, decision.message.tool)))
+            what = " ".join(filter(None, (decision.message.method, decision.message.target)))
             self._say(f"{decision.verdict} {what or 'message'}: {'; '.join(decision.reasons)}")
+        if decision.verdict == "withhold":
+            self._say("run `tooltripwire review` in a terminal to approve")
 
     def _say(self, text: str) -> None:
         # The text can quote the server, so control characters are spelled out.

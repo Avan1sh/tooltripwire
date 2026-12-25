@@ -21,6 +21,7 @@ from tooltripwire.store import Pending, Store
 USAGE = """tooltripwire [options] -- <server command>
        tooltripwire review          approve new or changed tools
        tooltripwire log             show recent messages and verdicts
+       tooltripwire forget          clear the record of data that was read
        tooltripwire check <policy>  check a policy file"""
 
 
@@ -29,6 +30,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands: dict[str, Callable[[list[str]], int]] = {
         "review": review,
         "log": show_log,
+        "forget": forget,
         "check": check_policy,
     }
     command = commands.get(args[0]) if args else None
@@ -102,6 +104,7 @@ def default_name(command: Sequence[str]) -> str:
 def review(args: list[str]) -> int:
     parser = _parser("tooltripwire review", "Approve new or changed tools, one by one.")
     options = parser.parse_args(args)
+    _require_person()
     store = _store(options.home)
     try:
         waiting = store.pending()
@@ -126,6 +129,34 @@ def review(args: list[str]) -> int:
     if approved:
         print("Restart your MCP client so it loads the approved tools.")
     return 0
+
+
+def forget(args: list[str]) -> int:
+    parser = _parser(
+        "tooltripwire forget", "Clear the record of private and untrusted data that was read."
+    )
+    options = parser.parse_args(args)
+    _require_person()
+    print("Do this only after starting a new conversation in every client.")
+    print("An open conversation still contains the data it read.")
+    if _ask("Forget everything that was read? [y]es, [n]o: ") != "y":
+        return 1
+    store = _store(options.home)
+    try:
+        store.forget_flows()
+    finally:
+        store.close()
+    return 0
+
+
+def _require_person() -> None:
+    """Stop an agent with shell access from approving its own tools by piping in answers.
+
+    This is a speed bump. An agent that runs freely as the user can also edit
+    the files, so it has to be kept away from the home folder in other ways.
+    """
+    if not sys.stdin.isatty():
+        raise PermissionError("this command has to be run by a person in a terminal")
 
 
 def _ask(question: str) -> str:
@@ -173,7 +204,7 @@ def show_log(args: list[str]) -> int:
         store.close()
     for row in rows:
         at = datetime.fromtimestamp(row["at"]).strftime("%m-%d %H:%M:%S")
-        what = " ".join(filter(None, (row["method"], row["tool"]))) or "-"
+        what = " ".join(filter(None, (row["method"], row["target"]))) or "-"
         took = f"{row['latency_ms']:.1f} ms" if row["latency_ms"] is not None else ""
         print(
             f"{at}  {row['server']:<16} {row['sender']:<6} {row['kind']:<12} "

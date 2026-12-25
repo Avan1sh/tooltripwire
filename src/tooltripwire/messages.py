@@ -16,7 +16,7 @@ class Message:
     data: dict[str, Any]
     id_key: str | None = None  # JSON-encoded, so 1 and "1" stay different
     method: str | None = None
-    tool: str | None = None
+    target: str | None = None  # the tool called, or resource:<uri>
     latency_ms: float | None = None
     problem: str | None = None  # why the message is invalid
 
@@ -59,12 +59,15 @@ def parse(line: bytes) -> Message:
     method = data["method"]
     if not isinstance(method, str) or not isinstance(data.get("params", {}), dict):
         return Message("invalid", data, id_key, problem="malformed method or params")
-    tool = None
+    params = data.get("params", {})
+    target = None
     if method == "tools/call":
-        tool = data.get("params", {}).get("name")
-        if not isinstance(tool, str):
+        target = params.get("name")
+        if not isinstance(target, str):
             return Message("invalid", data, id_key, method, problem="tool name is missing")
-    return Message("request" if id_key else "notification", data, id_key, method, tool)
+    elif method == "resources/read":
+        target = f"resource:{params.get('uri')}"
+    return Message("request" if id_key else "notification", data, id_key, method, target)
 
 
 class Tracker:

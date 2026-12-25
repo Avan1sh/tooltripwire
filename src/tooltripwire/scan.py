@@ -139,14 +139,15 @@ def redact_json(value: Any, found: set[str]) -> Any:
     return value
 
 
-def strings(value: Any) -> list[str]:
-    """Every string inside a JSON value, including object keys."""
+def strings(value: Any, *, keys: bool = True) -> list[str]:
+    """Every string inside a JSON value, with or without object keys."""
     if isinstance(value, str):
         return [value]
     if isinstance(value, list):
-        return [text for item in value for text in strings(item)]
+        return [text for item in value for text in strings(item, keys=keys)]
     if isinstance(value, dict):
-        return [text for key, item in value.items() for text in (key, *strings(item))]
+        names = list(value) if keys else []
+        return names + [text for item in value.values() for text in strings(item, keys=keys)]
     return []
 
 
