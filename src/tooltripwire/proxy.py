@@ -8,8 +8,10 @@ import sys
 import threading
 from collections.abc import Iterator, Sequence
 
-from tooltripwire.audit import AuditLog
-from tooltripwire.messages import Sender, Tracker
+from tooltripwire.guard import Decision, Guard
+from tooltripwire.messages import Sender
+from tooltripwire.scan import redact, visible
+from tooltripwire.store import Store
 
 CHUNK = 65536
 GRACE_SECONDS = 5.0
@@ -35,68 +37,118 @@ def read_lines(fd: int) -> Iterator[bytes]:
         yield b"".join(parts)
 
 
-def write_all(fd: int, data: bytes) -> None:
-    view = memoryview(data)
-    while view:
-        view = view[os.write(fd, view) :]
+class Pipe:
+    """A descriptor that several threads can write whole messages to."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+        self._lock = threading.Lock()
+
+    def write(self, data: bytes) -> None:
+        view = memoryview(data)
+        with self._lock:
+            while view:
+                view = view[os.write(self._fd, view) :]
 
 
 class Proxy:
-    def __init__(self, command: Sequence[str], audit: AuditLog) -> None:
+    """Threads rather than asyncio, because asyncio cannot read stdin on Windows."""
+
+    def __init__(
+        self,
+        server: str,
+        command: Sequence[str],
+        guard: Guard,
+        store: Store,
+        *,
+        bodies: bool = True,
+    ) -> None:
         # Resolving first lets Windows find wrappers such as npx.cmd.
         program = shutil.which(command[0]) or command[0]
-        self._audit = audit
-        self._tracker = Tracker()
+        self._name = server
+        self._guard = guard
+        self._store = store
+        self._bodies = bodies
         self._failure: Exception | None = None
-        self._server = subprocess.Popen(
+        # Tokens are often passed as arguments, so the log keeps a masked copy.
+        shown = redact(" ".join(command), set()) if bodies else command[0]
+        self._session = store.start_session(server, shown)
+        self._process = subprocess.Popen(
             [program, *command[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0
         )
+        assert self._process.stdin and self._process.stdout
+        self._stdin, self._stdout = self._process.stdin, self._process.stdout
+        self._pipes: dict[Sender, Pipe] = {
+            "client": Pipe(1),
+            "server": Pipe(self._stdin.fileno()),
+        }
 
     def run(self) -> int:
         """Relay until either side closes, and return the exit code to use."""
-        signal.signal(signal.SIGTERM, lambda *_: self._server.terminate())
-        signal.signal(signal.SIGINT, lambda *_: self._server.terminate())
-        assert self._server.stdin and self._server.stdout
-
-        upstream = threading.Thread(target=self._client_to_server, daemon=True)
+        signal.signal(signal.SIGTERM, lambda *_: self._process.terminate())
+        signal.signal(signal.SIGINT, lambda *_: self._process.terminate())
         downstream = threading.Thread(
-            target=self._relay, args=("server", self._server.stdout.fileno(), 1), daemon=True
+            target=self._relay, args=("server", self._stdout.fileno()), daemon=True
         )
-        upstream.start()
         downstream.start()
+        threading.Thread(target=self._client_to_server, daemon=True).start()
 
-        code = self._server.wait()
+        code = self._process.wait()
         # Deliver what the server wrote just before it exited. The wait is
         # bounded because a grandchild can keep the pipe open.
         downstream.join(GRACE_SECONDS)
         if self._failure is not None:
-            print(f"tooltripwire: stopped: {self._failure}", file=sys.stderr)
+            self._say(f"stopped: {self._failure}")
             return EXIT_PROXY_FAILURE
         return code if code >= 0 else 128 - code
 
     def _client_to_server(self) -> None:
-        assert self._server.stdin
-        self._relay("client", 0, self._server.stdin.fileno())
+        self._relay("client", 0)
         # The client is gone. Closing stdin asks a stdio server to exit.
-        self._server.stdin.close()
-        for stop in (self._server.terminate, self._server.kill):
+        self._stdin.close()
+        for stop in (self._process.terminate, self._process.kill):
             try:
-                self._server.wait(GRACE_SECONDS)
+                self._process.wait(GRACE_SECONDS)
                 return
             except subprocess.TimeoutExpired:
                 stop()
 
-    def _relay(self, sender: Sender, source: int, target: int) -> None:
+    def _relay(self, sender: Sender, source: int) -> None:
+        receiver: Sender = "server" if sender == "client" else "client"
         try:
             for line in read_lines(source):
+                decision = self._guard.inspect(sender, line)
                 # Record first: nothing gets through without an audit entry.
-                self._audit.record(sender, self._tracker.describe(sender, line), line)
+                self._record(sender, decision, len(line))
                 try:
-                    write_all(target, line)
+                    if decision.reply:
+                        self._pipes[sender].write(decision.reply)
+                    if decision.forward:
+                        self._pipes[receiver].write(decision.forward)
                 except OSError:
                     if sender == "server":
-                        self._server.terminate()  # The client stopped reading.
+                        self._process.terminate()  # The client stopped reading.
                     return
         except Exception as error:
+            # Fail closed: without working checks or records, nothing may pass.
             self._failure = error
-            self._server.terminate()
+            self._process.terminate()
+
+    def _record(self, sender: Sender, decision: Decision, size: int) -> None:
+        body = decision.log if self._bodies else None
+        self._store.record(
+            self._session,
+            sender,
+            decision.message,
+            decision.verdict,
+            decision.reasons,
+            size,
+            body,
+        )
+        if decision.verdict != "allow":
+            what = " ".join(filter(None, (decision.message.method, decision.message.tool)))
+            self._say(f"{decision.verdict} {what or 'message'}: {'; '.join(decision.reasons)}")
+
+    def _say(self, text: str) -> None:
+        # The text can quote the server, so control characters are spelled out.
+        print(f"tooltripwire [{self._name}] {visible(text)}", file=sys.stderr, flush=True)

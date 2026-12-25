@@ -1,28 +1,47 @@
-from tooltripwire.messages import Tracker
+import pytest
+
+from tooltripwire.messages import parse
 
 
-def test_ids_are_matched_by_type_and_by_sender():
-    tracker = Tracker()
-    tracker.describe("client", b'{"id":1,"method":"tools/call","params":{"name":"add"}}')
-    tracker.describe("client", b'{"id":"1","method":"tools/list"}')
-    tracker.describe("server", b'{"id":1,"method":"roots/list"}')
-
-    assert tracker.describe("server", b'{"id":"1","result":{}}').method == "tools/list"
-    assert tracker.describe("client", b'{"id":1,"result":{}}').method == "roots/list"
-    answer = tracker.describe("server", b'{"id":1,"error":{}}')
-    assert (answer.kind, answer.method, answer.tool) == ("error", "tools/call", "add")
-    assert answer.latency_ms is not None
-
-
-def test_unmatched_and_cancelled_answers_have_no_latency():
-    tracker = Tracker()
-    assert tracker.describe("server", b'{"id":9,"result":{}}').latency_ms is None
-    tracker.describe("client", b'{"id":2,"method":"x"}')
-    tracker.describe("client", b'{"method":"notifications/cancelled","params":{"requestId":2}}')
-    assert tracker.describe("server", b'{"id":2,"result":{}}').latency_ms is None
+@pytest.mark.parametrize(
+    ("line", "kind"),
+    [
+        (b'{"id":1,"method":"x"}', "request"),
+        (b'{"id":"a","method":"x","params":{}}\r\n', "request"),
+        (b'{"method":"x"}', "notification"),
+        (b'{"id":1,"result":null}', "response"),
+        (b'{"id":null,"error":{}}', "error"),
+    ],
+)
+def test_valid_messages(line, kind):
+    assert parse(line).kind == kind
 
 
-def test_odd_shapes_do_not_raise():
-    tracker = Tracker()
-    for line in (b"3", b"null", b"{}", b'{"id":[1],"method":"x","params":[1]}', b'{"method":5}'):
-        tracker.describe("client", line)
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"",
+        b"starting server...",
+        b"[1]",
+        b'[{"method":"x"}]',
+        b"\xff\xfe",
+        '{"method":"x"}'.encode("utf-16"),
+        b'{"id":1,"result":{"tools":[]},"result":{"tools":[{}]}}',
+        b'{"id":1,"result":{"a":1,"a":2}}',
+        b'{"id":1,"result":{},"method":"ping"}',
+        b'{"id":1}',
+        b'{"id":1.0,"method":"x"}',
+        b'{"id":true,"method":"x"}',
+        b'{"id":[1],"method":"x"}',
+        b'{"id":1,"method":"x","params":[1]}',
+        b'{"id":1,"method":5}',
+        b'{"id":1,"method":"tools/call","params":{}}',
+        b'{"id":1,"method":"tools/call","params":{"name":5}}',
+        b'{"id":1,"result":NaN}',
+        b"[" * 100_000,
+    ],
+)
+def test_ambiguous_or_malformed_messages(line):
+    message = parse(line)
+    assert message.kind == "invalid"
+    assert message.problem

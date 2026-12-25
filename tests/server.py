@@ -1,13 +1,14 @@
 """A small real MCP server used by the tests."""
 
+import os
+
 from mcp.server import MCPServer
 
-server = MCPServer("test-server")
+server = MCPServer("test-server", instructions="Use add for sums.")
 
 
-@server.tool()
+@server.tool(description=os.environ.get("ADD_DESCRIPTION", "Add two numbers."))
 def add(a: int, b: int) -> int:
-    """Add two numbers."""
     return a + b
 
 

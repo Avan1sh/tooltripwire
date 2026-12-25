@@ -1,4 +1,4 @@
-"""Describe JSON-RPC messages without changing them."""
+"""Parse JSON-RPC messages strictly and match responses to requests."""
 
 import json
 import threading
@@ -7,62 +7,88 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 Sender = Literal["client", "server"]
+Kind = Literal["request", "notification", "response", "error", "invalid"]
 
 
 @dataclass(frozen=True)
 class Message:
-    kind: str  # request, response, error, notification, batch or invalid
-    rpc_id: str | None = None  # JSON-encoded, so 1 and "1" stay different
+    kind: Kind
+    data: dict[str, Any]
+    id_key: str | None = None  # JSON-encoded, so 1 and "1" stay different
     method: str | None = None
     tool: str | None = None
     latency_ms: float | None = None
+    problem: str | None = None  # why the message is invalid
+
+
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate object key")
+    return result
+
+
+def _constant(name: str) -> None:
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def parse(line: bytes) -> Message:
+    """Classify one message, refusing anything two parsers could read differently.
+
+    The proxy forwards the original bytes, so its reading has to be the only
+    possible reading. Otherwise a server could show it one thing and the client
+    another.
+    """
+    try:
+        data = json.loads(line.decode("utf-8"), object_pairs_hook=_object, parse_constant=_constant)
+    except (ValueError, RecursionError) as error:
+        return Message("invalid", {}, problem=f"not valid JSON ({error})")
+    if not isinstance(data, dict):
+        return Message("invalid", {}, problem="not a JSON-RPC object")
+
+    rpc_id = data.get("id")
+    if rpc_id is not None and (isinstance(rpc_id, bool) or not isinstance(rpc_id, int | str)):
+        return Message("invalid", data, problem="id is not a string or integer")
+    id_key = json.dumps(rpc_id) if rpc_id is not None else None
+
+    if len(data.keys() & {"method", "result", "error"}) != 1:
+        return Message("invalid", data, id_key, problem="not one request, result or error")
+    if "method" not in data:
+        return Message("error" if "error" in data else "response", data, id_key)
+
+    method = data["method"]
+    if not isinstance(method, str) or not isinstance(data.get("params", {}), dict):
+        return Message("invalid", data, id_key, problem="malformed method or params")
+    tool = None
+    if method == "tools/call":
+        tool = data.get("params", {}).get("name")
+        if not isinstance(tool, str):
+            return Message("invalid", data, id_key, method, problem="tool name is missing")
+    return Message("request" if id_key else "notification", data, id_key, method, tool)
 
 
 class Tracker:
-    """Classifies messages and matches each response to the request it answers.
+    """Remembers requests that are waiting for an answer.
 
-    Both sides may send requests, and their ids are independent, so pending
+    Both sides may send requests and choose ids independently, so pending
     requests are kept per sender.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._pending: dict[tuple[Sender, str], tuple[str, str | None, float]] = {}
+        self._pending: dict[tuple[Sender, str], tuple[Message, float]] = {}
 
-    def describe(self, sender: Sender, line: bytes) -> Message:
-        try:
-            data = json.loads(line)
-        except (ValueError, RecursionError):
-            return Message("invalid")
-        if isinstance(data, list):
-            return Message("batch")
-        if not isinstance(data, dict):
-            return Message("invalid")
-
-        rpc_id = json.dumps(data["id"]) if data.get("id") is not None else None
-        method = data.get("method")
-        if isinstance(method, str):
-            return self._call(sender, method, rpc_id, data.get("params"))
-        if "result" in data or "error" in data:
-            return self._answer(sender, "error" if "error" in data else "response", rpc_id)
-        return Message("invalid", rpc_id)
-
-    def _call(self, sender: Sender, method: str, rpc_id: str | None, params: Any) -> Message:
-        params = params if isinstance(params, dict) else {}
-        name = params.get("name") if method == "tools/call" else None
-        tool = name if isinstance(name, str) else None
+    def sent(self, sender: Sender, request: Message) -> None:
+        assert request.id_key is not None
         with self._lock:
-            if rpc_id is not None:
-                self._pending[sender, rpc_id] = (method, tool, time.perf_counter())
-            elif method == "notifications/cancelled":
-                self._pending.pop((sender, json.dumps(params.get("requestId"))), None)
-        return Message("request" if rpc_id is not None else "notification", rpc_id, method, tool)
+            self._pending[sender, request.id_key] = (request, time.perf_counter())
 
-    def _answer(self, sender: Sender, kind: str, rpc_id: str | None) -> Message:
+    def answered(self, sender: Sender, id_key: str) -> tuple[Message, float] | None:
+        """Take the request that `sender` just answered, with its latency in ms."""
         asker: Sender = "server" if sender == "client" else "client"
         with self._lock:
-            asked = self._pending.pop((asker, rpc_id), None) if rpc_id is not None else None
-        if asked is None:
-            return Message(kind, rpc_id)
-        method, tool, started = asked
-        return Message(kind, rpc_id, method, tool, (time.perf_counter() - started) * 1000)
+            found = self._pending.pop((asker, id_key), None)
+        if found is None:
+            return None
+        request, started = found
+        return request, (time.perf_counter() - started) * 1000
