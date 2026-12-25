@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 Sender = Literal["client", "server"]
+# Far beyond real messages, and far below where the recursive checks would fail.
+MAX_DEPTH = 100
 Kind = Literal["request", "notification", "response", "error", "invalid"]
 
 
@@ -32,6 +34,20 @@ def _constant(name: str) -> None:
     raise ValueError(f"{name} is not valid JSON")
 
 
+def _is_deeper_than(limit: int, value: Any) -> bool:
+    level = [value]
+    for _ in range(limit):
+        level = [
+            child
+            for parent in level
+            for child in (parent.values() if isinstance(parent, dict) else parent)
+            if isinstance(child, dict | list)
+        ]
+        if not level:
+            return False
+    return True
+
+
 def parse(line: bytes) -> Message:
     """Classify one message, refusing anything two parsers could read differently.
 
@@ -45,11 +61,13 @@ def parse(line: bytes) -> Message:
         return Message("invalid", {}, problem=f"not valid JSON ({error})")
     if not isinstance(data, dict):
         return Message("invalid", {}, problem="not a JSON-RPC object")
-
+    too_deep = _is_deeper_than(MAX_DEPTH, data)
     rpc_id = data.get("id")
     if rpc_id is not None and (isinstance(rpc_id, bool) or not isinstance(rpc_id, int | str)):
         return Message("invalid", data, problem="id is not a string or integer")
     id_key = json.dumps(rpc_id) if rpc_id is not None else None
+    if too_deep:
+        return Message("invalid", {}, id_key, problem="nested too deeply")
 
     if len(data.keys() & {"method", "result", "error"}) != 1:
         return Message("invalid", data, id_key, problem="not one request, result or error")

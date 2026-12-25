@@ -30,8 +30,8 @@ is outside what this can defend against.
 
 A proxy fails if it reads a message differently from the client. If a JSON object repeats a key, one
 parser keeps the first value and another the last, so a server could show the proxy a clean tool list
-and the client a poisoned one. Messages with repeated keys, several roles at once, or ids that match
-no waiting request are dropped. Everything else is forwarded byte for byte.
+and the client a poisoned one. Messages with repeated keys, several roles at once, ids that match no
+waiting request, or more than 100 levels of nesting are dropped. Everything else is forwarded byte for byte.
 
 *Alternative:* re-encode every message. That also removes ambiguity, but it changes numbers and
 unknown fields that the proxy has no reason to touch.

@@ -139,12 +139,22 @@ def test_call_without_an_id_is_still_checked(make):
     assert (decision.verdict, decision.forward, decision.reply) == ("block", None, None)
 
 
-def test_deep_nesting_is_refused_rather_than_crashing(make):
+@pytest.mark.parametrize("depth", [150, 900])
+def test_deep_nesting_is_refused_and_still_releases_the_client(make, depth):
     srv = make()
     srv.client("ping")
-    deep = b'{"jsonrpc":"2.0","id":1,"result":' + b'{"a":' * 900 + b"1" + b"}" * 901 + b"\n"
-    decision = srv.guard.inspect("server", deep)
-    assert decision.forward is not None  # Either inspected or replaced, never an exception.
+    nested = b'{"a":' * depth + b"1" + b"}" * depth
+    decision = srv.guard.inspect("server", b'{"jsonrpc":"2.0","id":1,"result":' + nested + b"}\n")
+    assert decision.verdict == "block"
+    assert "nested too deeply" in json.loads(decision.forward)["error"]["message"]
+
+
+def test_the_deepest_accepted_message_can_be_inspected(make):
+    srv = make()
+    srv.client("ping")
+    nested = b"[" * 98 + b'"x"' + b"]" * 98
+    line = b'{"jsonrpc":"2.0","id":1,"result":' + nested + b"}\n"
+    assert srv.guard.inspect("server", line).forward == line
 
 
 # Policy, secrets and injections

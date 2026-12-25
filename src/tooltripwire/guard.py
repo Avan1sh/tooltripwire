@@ -53,16 +53,11 @@ class Guard:
     def inspect(self, sender: Sender, line: bytes) -> Decision:
         with self._lock:
             message = parse(line)
-            try:
-                if message.kind == "invalid":
-                    return self._invalid(sender, message, line)
-                if sender == "client":
-                    return self._from_client(message, line)
-                return self._from_server(message, line)
-            except RecursionError:
-                # Nested deeply enough to parse, but not to inspect.
-                message = replace(message, kind="invalid", data={}, problem="nested too deeply")
+            if message.kind == "invalid":
                 return self._invalid(sender, message, line)
+            if sender == "client":
+                return self._from_client(message, line)
+            return self._from_server(message, line)
 
     def _invalid(self, sender: Sender, message: Message, line: bytes) -> Decision:
         decision = Decision(message, "block", [message.problem or "invalid"], log=_masked(line))

@@ -33,20 +33,29 @@ class Session:
         if proxied:
             options = ["--home", str(folder), "--policy", str(HERE / "policy.yaml")]
             command = [*PROXY, *options, "--name", name, "--", *command]
+        self._errors = (folder / f"{name}.errors").open("w+")
         self._process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._errors
         )
 
     def send(self, rpc_id: int, method: str, params: dict) -> None:
         message = {"jsonrpc": "2.0", "id": rpc_id, "method": method, "params": params}
-        self._process.stdin.write(json.dumps(message).encode() + b"\n")
-        self._process.stdin.flush()
+        try:
+            self._process.stdin.write(json.dumps(message).encode() + b"\n")
+            self._process.stdin.flush()
+        except BrokenPipeError:
+            raise self._stopped() from None
 
     def read(self) -> bytes:
         line = self._process.stdout.readline()
         if not line:
-            raise RuntimeError("the proxy or server stopped early")
+            raise self._stopped()
         return line
+
+    def _stopped(self) -> RuntimeError:
+        self._process.wait(30)
+        self._errors.seek(0)
+        return RuntimeError(f"the proxy or server stopped early: {self._errors.read()}")
 
     def read_until(self, rpc_id: int) -> bytes:
         """Everything up to the answer to `rpc_id`."""
@@ -62,6 +71,7 @@ class Session:
         self._process.stdin.close()
         self._process.stdout.read()
         self._process.wait(30)
+        self._errors.close()
 
 
 def arrived(case: Case, *, proxied: bool = True) -> bool:
